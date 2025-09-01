@@ -247,10 +247,10 @@
 )
 
 ;; Register New Storage Cluster
-(define-public (register-storage-cluster (name (string-ascii 64)) (storage-type (string-ascii 32)) (performance-multiplier uint))
+(define-public (register-storage-cluster (name (string-ascii 64)) (storage-type (string-ascii 32)) (cluster-performance-multiplier uint))
   (let ((cluster-id (var-get next-cluster-id)))
     (asserts! (> (len name) u0) ERR-INVALID-STORAGE-CLUSTER)
-    (asserts! (> performance-multiplier u0) ERR-INVALID-STORAGE-CLUSTER)
+    (asserts! (> cluster-performance-multiplier u0) ERR-INVALID-STORAGE-CLUSTER)
     
     (map-set storage-clusters 
       { cluster-id: cluster-id }
@@ -260,7 +260,7 @@
         operator: tx-sender,
         active-nodes: u0,
         total-capacity: u0,
-        performance-multiplier: performance-multiplier,
+        performance-multiplier: cluster-performance-multiplier,
         is-active: true,
         creation-block: block-height
       }
@@ -339,6 +339,76 @@
   )
 )
 
+;; Set node performance data
+(define-public (set-node-performance (operator principal) (performance-type (string-ascii 32)) (level uint) (experience uint))
+  (begin
+    (asserts! (or (is-eq tx-sender CONTRACT-OWNER) (is-eq tx-sender operator)) ERR-NOT-AUTHORIZED)
+    (asserts! (<= level u10) ERR-INVALID-PERFORMANCE-LEVEL)
+    
+    (map-set operator-performance
+      { operator: operator, performance-type: performance-type }
+      {
+        level: level,
+        experience: experience,
+        achievements: (list),
+        efficiency-rating: (* level u100),
+        last-updated: block-height
+      })
+    
+    (ok true)))
+
+;; Update cluster statistics
+(define-public (update-cluster-stats (cluster-id uint) (active-nodes uint) (total-capacity uint))
+  (let ((cluster (unwrap! (map-get? storage-clusters { cluster-id: cluster-id }) ERR-INVALID-STORAGE-CLUSTER)))
+    (asserts! (or (is-eq tx-sender CONTRACT-OWNER) (is-eq tx-sender (get operator cluster))) ERR-NOT-AUTHORIZED)
+    
+    (map-set storage-clusters
+      { cluster-id: cluster-id }
+      (merge cluster {
+        active-nodes: active-nodes,
+        total-capacity: total-capacity
+      }))
+    
+    (ok true)))
+
+;; Lease a storage node
+(define-public (lease-node (node-id uint) (duration uint) (fee uint))
+  (let ((node (unwrap! (map-get? storage-nodes { node-id: node-id }) ERR-NODE-NOT-FOUND)))
+    (asserts! (get is-leasable node) ERR-LEASE-ACTIVE)
+    (asserts! (not (get is-locked node)) ERR-NODE-LOCKED)
+    (asserts! (> duration u0) ERR-INVALID-STORAGE-NODE)
+    
+    (map-set node-leases
+      { node-id: node-id }
+      {
+        lessee: tx-sender,
+        lease-start: block-height,
+        lease-duration: duration,
+        lease-fee: fee,
+        auto-renew: false
+      })
+    
+    (map-set storage-nodes
+      { node-id: node-id }
+      (merge node { is-locked: true }))
+    
+    (ok true)))
+
+;; Release node lease
+(define-public (release-lease (node-id uint))
+  (let (
+    (node (unwrap! (map-get? storage-nodes { node-id: node-id }) ERR-NODE-NOT-FOUND))
+    (lease (unwrap! (map-get? node-leases { node-id: node-id }) ERR-LEASE-ACTIVE))
+  )
+    (asserts! (or (is-eq tx-sender (get lessee lease)) (is-eq tx-sender (get owner node))) ERR-NOT-AUTHORIZED)
+    
+    (map-delete node-leases { node-id: node-id })
+    (map-set storage-nodes
+      { node-id: node-id }
+      (merge node { is-locked: false }))
+    
+    (ok true)))
+
 ;; Get storage node information
 (define-read-only (get-storage-node (node-id uint))
   (map-get? storage-nodes { node-id: node-id })
@@ -362,4 +432,19 @@
 ;; Get operator performance
 (define-read-only (get-operator-performance (operator principal) (performance-type (string-ascii 32)))
   (map-get? operator-performance { operator: operator, performance-type: performance-type })
+)
+
+;; Get node lease information
+(define-read-only (get-node-lease (node-id uint))
+  (map-get? node-leases { node-id: node-id })
+)
+
+;; Get optimization path information
+(define-read-only (get-optimization-path (node-type (string-ascii 32)) (tier uint))
+  (map-get? optimization-paths { node-type: node-type, tier: tier })
+)
+
+;; Get liquidity pool information
+(define-read-only (get-liquidity-pool (node-type (string-ascii 32)))
+  (map-get? liquidity-pools { node-type: node-type })
 )
